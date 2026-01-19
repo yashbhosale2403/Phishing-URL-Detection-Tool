@@ -1,0 +1,204 @@
+# ==========================================================
+# Phishing Detection Tool (Colab - Single Cell)
+# - Clean CLI style output
+# - ML based prediction (demo training)
+# - Confidence pie chart
+# - Handles blank input and URL normalization
+# ==========================================================
+
+!pip -q install tldextract scikit-learn pandas numpy
+
+import re
+import pandas as pd
+import numpy as np
+import tldextract
+from urllib.parse import urlparse
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score
+import matplotlib.pyplot as plt
+
+
+# -----------------------------
+# Helper: make URL usable
+# -----------------------------
+def normalize_url(url: str) -> str:
+    url = url.strip()
+    if not url:
+        return ""
+    if not url.startswith(("http://", "https://")):
+        url = "http://" + url
+    return url
+
+
+# -----------------------------
+# Feature extraction
+# -----------------------------
+SUSPICIOUS_WORDS = {
+    "login", "secure", "account", "update", "verify", "bank", "free",
+    "bonus", "click", "signin", "password", "payment", "wallet",
+    "support", "alert", "confirm", "reset"
+}
+
+IP_PATTERN = re.compile(r"(\d{1,3}\.){3}\d{1,3}")
+
+def extract_features(url: str) -> dict:
+    parsed = urlparse(url)
+    ext = tldextract.extract(url)
+
+    return {
+        "url_length": len(url),
+        "hostname_length": len(parsed.netloc),
+        "path_length": len(parsed.path),
+        "num_dots": url.count("."),
+        "num_hyphens": url.count("-"),
+        "num_slash": url.count("/"),
+        "num_question_mark": url.count("?"),
+        "num_equal": url.count("="),
+        "num_at": url.count("@"),
+        "num_and": url.count("&"),
+        "num_percent": url.count("%"),
+        "has_ip": int(bool(IP_PATTERN.search(url))),
+        "uses_https": int(parsed.scheme == "https"),
+        "subdomain_length": len(ext.subdomain),
+        "domain_length": len(ext.domain),
+        "suffix_length": len(ext.suffix),
+        "suspicious_word_count": sum(w in url.lower() for w in SUSPICIOUS_WORDS),
+    }
+
+
+# -----------------------------
+# Demo training dataset
+# -----------------------------
+PHISHING_URLS = [
+    "http://secure-login-paypal.com/update",
+    "http://account-verify-bank.com/login",
+    "http://free-bonus-offer.com/click",
+    "http://192.168.1.10/verify",
+    "http://secure-google.com/account/login",
+    "http://update-facebook-security.com/login",
+    "http://netflix-login-secure.com/verify",
+    "http://paypal-security-check.com/login",
+    "http://banking-verification.com/update/account",
+    "http://appleid-login-verify.com/signin"
+]
+
+LEGIT_URLS = [
+    "https://www.google.com",
+    "https://www.amazon.com",
+    "https://www.microsoft.com",
+    "https://www.github.com",
+    "https://www.wikipedia.org",
+    "https://www.paypal.com",
+    "https://www.netflix.com",
+    "https://www.apple.com",
+    "https://www.linkedin.com",
+    "https://www.ibm.com"
+]
+
+
+# -----------------------------
+# Train model
+# -----------------------------
+def train_model():
+    data, labels = [], []
+
+    for u in PHISHING_URLS:
+        data.append(extract_features(u))
+        labels.append(1)
+
+    for u in LEGIT_URLS:
+        data.append(extract_features(u))
+        labels.append(0)
+
+    df = pd.DataFrame(data)
+    y = np.array(labels)
+    X = df
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.25, random_state=42
+    )
+
+    clf = RandomForestClassifier(
+        n_estimators=350,
+        random_state=42
+    )
+    clf.fit(X_train, y_train)
+
+    acc = accuracy_score(y_test, clf.predict(X_test))
+    return clf, acc
+
+
+model, demo_acc = train_model()
+
+
+# -----------------------------
+# UI output helpers
+# -----------------------------
+def banner():
+    print("\n" + "═" * 70)
+    print("🛡️  PHISHING URL DETECTION TOOL  |  ML Based Analyzer")
+    print("═" * 70)
+    print(f"✅ Model ready (demo accuracy: {demo_acc*100:.2f}%)")
+    print("Type 'exit' to stop.\n")
+
+
+def confidence_chart(phish_conf: float, safe_conf: float):
+    labels = ["Phishing", "Safe"]
+    values = [phish_conf, safe_conf]
+
+    plt.figure(figsize=(5.5, 5.5))
+    plt.pie(values, labels=labels, autopct="%1.1f%%", startangle=90)
+    plt.title("Prediction Confidence")
+    plt.show()
+
+
+def analyze(url_raw: str):
+    url = normalize_url(url_raw)
+
+    if url == "":
+        print("⚠️  You entered nothing. Please enter a valid URL.\n")
+        return
+
+    # quick format check
+    if "." not in url:
+        print("⚠️  That doesn't look like a valid URL. Try again.\n")
+        return
+
+    feat = pd.DataFrame([extract_features(url)])
+    pred = int(model.predict(feat)[0])
+    prob = model.predict_proba(feat)[0]  # [safe_prob, phish_prob] OR reversed
+
+    # Detect which index belongs to phishing(1)
+    classes = model.classes_
+    phish_index = int(np.where(classes == 1)[0][0])
+    safe_index = int(np.where(classes == 0)[0][0])
+
+    phish_conf = float(prob[phish_index])
+    safe_conf = float(prob[safe_index])
+
+    print("─" * 70)
+    print(f"🔗 URL: {url}")
+
+    if pred == 1:
+        print("🚨 RESULT : PHISHING / MALICIOUS")
+        print(f"📌 Confidence : {phish_conf*100:.2f}%")
+    else:
+        print("✅ RESULT : LEGIT / SAFE")
+        print(f"📌 Confidence : {safe_conf*100:.2f}%")
+
+    # show graph
+    confidence_chart(phish_conf=phish_conf, safe_conf=safe_conf)
+    print("─" * 70 + "\n")
+
+
+# -----------------------------
+# Run interactive
+# -----------------------------
+banner()
+while True:
+    user_in = input("Enter URL ➜ ").strip()
+    if user_in.lower() == "exit":
+        print("\n✅ Exiting... Stay safe online 🛡️")
+        break
+    analyze(user_in)
